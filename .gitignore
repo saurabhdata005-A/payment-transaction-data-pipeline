@@ -21,3 +21,9 @@ venv/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Diagnostic logs
+gcm-diagnose.log
+
+# Local backup files
+src/etl_pipeline_backup.py

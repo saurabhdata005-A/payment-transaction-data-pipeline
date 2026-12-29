@@ -3,18 +3,16 @@ import os
 import pandas as pd
 import psycopg2
 
-# ==========================================
+from src.data_validation import validate_data
+
+
+# ============================================================
 # PROJECT 1: PAYMENT TRANSACTION DATA PIPELINE
-# ==========================================
-
-print("=" * 55)
-print("PAYMENT TRANSACTION ETL PIPELINE")
-print("=" * 55)
+# ETL: EXTRACT -> TRANSFORM -> LOAD
+# ============================================================
 
 
-# ------------------------------------------
-# FILE PATHS
-# ------------------------------------------
+# STEP 1: FILE PATHS
 
 project_path = (
     r"D:\Learning\DA\Data_Engineering_Bootcamp"
@@ -36,252 +34,212 @@ processed_file_path = os.path.join(
 )
 
 
-# ------------------------------------------
-# STEP 1: EXTRACT
-# ------------------------------------------
+# STEP 2: DATABASE CONFIGURATION
 
-print("\nSTEP 1: EXTRACT")
-
-if not os.path.exists(raw_file_path):
-    raise FileNotFoundError(
-        f"Raw CSV file not found: {raw_file_path}"
-    )
-
-df = pd.read_csv(raw_file_path)
-
-print("Data extraction successful!")
-print("Total records:", len(df))
-print("Total columns:", len(df.columns))
-print("Column names:", df.columns.tolist())
-
-
-# ------------------------------------------
-# STEP 2: TRANSFORM - VALIDATION
-# ------------------------------------------
-
-print("\nSTEP 2: TRANSFORM - DATA VALIDATION")
-
-required_columns = [
-    "step",
-    "type",
-    "amount",
-    "nameOrig",
-    "oldbalanceOrg",
-    "newbalanceOrig",
-    "nameDest",
-    "oldbalanceDest",
-    "newbalanceDest",
-    "isFraud",
-    "isFlaggedFraud"
-]
-
-missing_columns = [
-    column
-    for column in required_columns
-    if column not in df.columns
-]
-
-if missing_columns:
-    raise ValueError(
-        f"Missing required columns: {missing_columns}"
-    )
-
-# 1. Missing values
-missing_values = int(df[required_columns].isnull().sum().sum())
-
-# 2. Duplicate records
-duplicate_records = int(df.duplicated().sum())
-
-# 3. Negative transaction amounts
-negative_amounts = int((df["amount"] < 0).sum())
-
-# 4. Invalid transaction types
-valid_types = [
-    "CASH_IN",
-    "CASH_OUT",
-    "DEBIT",
-    "PAYMENT",
-    "TRANSFER"
-]
-
-invalid_types = int(
-    (~df["type"].isin(valid_types)).sum()
-)
-
-# 5. Invalid fraud flags
-invalid_fraud_flags = int(
-    (~df["isFraud"].isin([0, 1])).sum()
-)
-
-invalid_flagged_fraud = int(
-    (~df["isFlaggedFraud"].isin([0, 1])).sum()
-)
-
-# Display validation results
-validation_results = {
-    "Missing Values": missing_values,
-    "Duplicate Records": duplicate_records,
-    "Negative Amounts": negative_amounts,
-    "Invalid Transaction Types": invalid_types,
-    "Invalid isFraud Values": invalid_fraud_flags,
-    "Invalid isFlaggedFraud Values": invalid_flagged_fraud
+db_config = {
+    "host": "localhost",
+    "database": "payment_analytics",
+    "user": "postgres",
+    "port": 5432
 }
-
-for check, result in validation_results.items():
-    print(f"{check}: {result}")
-
-# Stop pipeline if any validation fails
-failed_checks = {
-    check: result
-    for check, result in validation_results.items()
-    if result > 0
-}
-
-if failed_checks:
-    raise ValueError(
-        f"Data validation failed: {failed_checks}"
-    )
-
-print("\nAll configured validation checks passed!")
-
-
-# ------------------------------------------
-# STEP 3: SAVE PROCESSED DATA
-# ------------------------------------------
-
-print("\nSTEP 3: SAVE PROCESSED DATA")
-
-os.makedirs(
-    os.path.dirname(processed_file_path),
-    exist_ok=True
-)
-
-df.to_csv(
-    processed_file_path,
-    index=False
-)
-
-print("Processed data saved successfully!")
-print("Processed file:", processed_file_path)
-
-
-# ------------------------------------------
-# STEP 4: POSTGRESQL CONNECTION
-# ------------------------------------------
-
-print("\nSTEP 4: POSTGRESQL CONNECTION")
 
 db_password = os.getenv("PAYMENT_DB_PASSWORD")
 
-if not db_password:
-    raise EnvironmentError(
-        "PAYMENT_DB_PASSWORD environment variable not found."
-    )
 
-connection = None
-cursor = None
+# ============================================================
+# MAIN ETL PIPELINE
+# ============================================================
 
-try:
+def run_etl_pipeline():
 
-    connection = psycopg2.connect(
-        host="localhost",
-        database="payment_analytics",
-        user="postgres",
-        password=db_password,
-        port="5432",
-        connect_timeout=10
-    )
+    connection = None
+    cursor = None
 
-    cursor = connection.cursor()
+    try:
 
-    print("PostgreSQL connection successful!")
+        # ----------------------------------------------------
+        # STEP 1: EXTRACT
+        # ----------------------------------------------------
+
+        print("\nSTEP 1: EXTRACT - READING RAW DATA")
+
+        if not os.path.exists(raw_file_path):
+            raise FileNotFoundError(
+                f"Raw CSV file not found: {raw_file_path}"
+            )
+
+        df = pd.read_csv(raw_file_path)
+
+        print("\nData extracted successfully!")
+        print(f"Total records: {len(df)}")
+        print(f"Total columns: {len(df.columns)}")
 
 
-    # --------------------------------------
-    # STEP 5: CHECK BEFORE LOADING
-    # --------------------------------------
+        # ----------------------------------------------------
+        # STEP 2: TRANSFORM - DATA VALIDATION
+        # ----------------------------------------------------
 
-    print("\nSTEP 5: CHECK EXISTING DATA")
+        print("\nSTEP 2: TRANSFORM - DATA VALIDATION")
 
-    cursor.execute(
-        "SELECT COUNT(*) FROM transactions"
-    )
+        validation_results = validate_data(df)
 
-    existing_records = cursor.fetchone()[0]
+        print("\nData Quality Validation Results:")
 
-    print("Existing records:", existing_records)
-
-    # Prevent accidental duplicate loading
-    if existing_records > 0:
-        raise RuntimeError(
-            "Target table already contains data. "
-            "Loading stopped to prevent duplicate records."
+        print(
+            f"Total Rows: {validation_results['row_count']}"
         )
 
-
-    # --------------------------------------
-    # STEP 6: LOAD DATA
-    # --------------------------------------
-
-    print("\nSTEP 6: LOAD DATA")
-
-    with open(
-        processed_file_path,
-        "r",
-        encoding="utf-8"
-    ) as file:
-
-        next(file)  # Skip CSV header
-
-        cursor.copy_expert(
-            """
-            COPY transactions
-            FROM STDIN
-            WITH (FORMAT CSV)
-            """,
-            file
+        print(
+            f"Total Columns: {validation_results['column_count']}"
         )
 
-    connection.commit()
+        for check, count in validation_results.items():
 
-    print("Data loaded successfully!")
+            if check not in ("row_count", "column_count"):
 
-    # Verify loaded record count
-    cursor.execute(
-        "SELECT COUNT(*) FROM transactions"
-    )
+                print(f"{check}: {count}")
 
-    loaded_records = cursor.fetchone()[0]
+        print("\nAll data quality checks passed successfully!")
 
-    print("Records loaded:", loaded_records)
 
-    if loaded_records != len(df):
-        raise RuntimeError(
-            "Record count mismatch after loading!"
+        # ----------------------------------------------------
+        # STEP 3: SAVE PROCESSED DATA
+        # ----------------------------------------------------
+
+        print("\nSTEP 3: SAVE PROCESSED DATA")
+
+        os.makedirs(
+            os.path.dirname(processed_file_path),
+            exist_ok=True
         )
 
-    print("\nETL PIPELINE COMPLETED SUCCESSFULLY!")
+        df.to_csv(
+            processed_file_path,
+            index=False
+        )
+
+        print("\nProcessed CSV saved successfully!")
+        print(f"File location: {processed_file_path}")
 
 
-except Exception as error:
+        # ----------------------------------------------------
+        # STEP 4: DATABASE PASSWORD CHECK
+        # ----------------------------------------------------
 
-    if connection:
-        connection.rollback()
+        print("\nSTEP 4: CONNECT TO POSTGRESQL")
 
-    print("\nETL PIPELINE FAILED!")
-    print("Error:", error)
+        if not db_password:
+            raise ValueError(
+                "PAYMENT_DB_PASSWORD environment variable is missing."
+            )
+
+        connection = psycopg2.connect(
+            host=db_config["host"],
+            database=db_config["database"],
+            user=db_config["user"],
+            password=db_password,
+            port=db_config["port"]
+        )
+
+        cursor = connection.cursor()
+
+        print("PostgreSQL connection successful!")
 
 
-finally:
+        # ----------------------------------------------------
+        # STEP 5: DUPLICATE LOAD PROTECTION
+        # ----------------------------------------------------
 
-    if cursor:
-        cursor.close()
+        print("\nSTEP 5: CHECK EXISTING DATABASE RECORDS")
 
-    if connection:
-        connection.close()
+        cursor.execute(
+            "SELECT COUNT(*) FROM transactions"
+        )
 
-    print("\nDatabase connection closed.")
+        existing_records = cursor.fetchone()[0]
 
-print("=" * 55)
-print("ETL EXECUTION FINISHED")
-print("=" * 55)
+        print(f"Existing database records: {existing_records}")
+
+        if existing_records > 0:
+
+            raise RuntimeError(
+                "Target table already contains data. "
+                "Loading stopped to prevent duplicate records."
+            )
+
+
+        # ----------------------------------------------------
+        # STEP 6: LOAD DATA INTO POSTGRESQL
+        # ----------------------------------------------------
+
+        print("\nSTEP 6: LOAD DATA INTO POSTGRESQL")
+
+        with open(
+            processed_file_path,
+            "r",
+            encoding="utf-8",
+            newline=""
+        ) as file:
+
+            cursor.copy_expert(
+                """
+                COPY transactions
+                FROM STDIN
+                WITH (FORMAT CSV, HEADER TRUE)
+                """,
+                file
+            )
+
+        connection.commit()
+
+        print("\nData loaded successfully into PostgreSQL!")
+
+
+        # ----------------------------------------------------
+        # STEP 7: VERIFY LOADED RECORDS
+        # ----------------------------------------------------
+
+        print("\nSTEP 7: VERIFY DATABASE RECORDS")
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM transactions"
+        )
+
+        loaded_records = cursor.fetchone()[0]
+
+        print(f"Total database records: {loaded_records}")
+
+        if loaded_records != len(df):
+
+            raise RuntimeError(
+                "Record count mismatch after loading!"
+            )
+
+        print("\nETL PIPELINE COMPLETED SUCCESSFULLY!")
+
+
+    except Exception as error:
+
+        print("\nETL PIPELINE FAILED!")
+        print(f"Error: {error}")
+
+        if connection is not None:
+            connection.rollback()
+
+    finally:
+
+        if cursor is not None:
+            cursor.close()
+
+        if connection is not None:
+            connection.close()
+
+        print("\nDatabase connection closed.")
+
+
+# ============================================================
+# EXECUTE PIPELINE
+# ============================================================
+
+if __name__ == "__main__":
+    run_etl_pipeline()
